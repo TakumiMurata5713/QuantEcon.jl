@@ -384,3 +384,145 @@ function _get_solution!(z::Vector{T},
 
     return z
 end
+
+
+@doc raw"""
+    _lcp_lemke_howson!(z, tableau, basis, M, q, init_pivot; max_iter=10^6,
+                       piv_options=PivOptions(), col_buf=nothing,
+                       argmins=nothing)
+
+Variant of `lcp_lemke!` for an LCP with ``q \geq 0``, implementing the
+Lemke-Howson algorithm in the form of complementary pivoting on the LCP: start
+from the trivial basic solution ``z = 0`` (``w = q``) and bring ``z_k`` into
+the basis, where ``k`` = `init_pivot`, then perform complementary pivoting
+until ``w_k`` or ``z_k`` leaves the basis. No artificial variable is used.
+
+For a two-player normal form game with positive payoff matrices ``A`` (player
+1, of size ``m \times n``) and ``B`` (player 2, of size ``n \times m``), let
+
+```math
+M =
+\begin{bmatrix}
+0 & -A \\
+-B & 0
+\end{bmatrix},
+\quad
+q = \mathbf{1}.
+```
+
+Then this routine is equivalent to the Lemke-Howson algorithm with initial
+pivot `init_pivot`, and the normalized `z[1:m]` and `z[m+1:m+n]` form a Nash
+equilibrium.
+
+`lcp_lemke!` cannot be used for this purpose, since it returns the trivial
+solution ``z = 0`` when ``q \geq 0``, and starts with the artificial variable
+instead of ``z_k``. This routine differs from `lcp_lemke!` only in these two
+points and in the termination condition.
+
+# Arguments
+
+- `z::Vector{T}`: Vector of length `n` to store the solution. Modified in
+  place.
+- `tableau::Matrix{T}`: Matrix of size `(n, 2n+2)` for workspace (column
+  `2n+1`, for the artificial variable in `lcp_lemke!`, is not used). Modified
+  in place.
+- `basis::Vector{<:Integer}`: Vector of length `n` for workspace. Modified in
+  place.
+- `M::AbstractMatrix`: Matrix of size `(n, n)`.
+- `q::AbstractVector`: Nonnegative vector of length `n`.
+- `init_pivot::Integer`: Index `k` of the variable ``z_k`` that enters the
+  basis first, with `1 <= k <= n`.
+- `;max_iter::Integer(10^6)`: Maximum number of pivoting steps.
+- `;piv_options::PivOptions(PivOptions())`: Tolerance values for pivoting.
+- `;col_buf::Union{Vector{T},Nothing}(nothing)`: Workspace vector of length
+  `n`, allocated internally if `nothing`.
+- `;argmins::Union{Vector{Int},Nothing}(nothing)`: Workspace vector of length
+  at least `n`, allocated internally if `nothing`. Must not alias `basis`.
+
+# Returns
+
+- `::LCPResult`: Object with fields `z`, `success`, `status` (0: solution
+  found, 1: iteration limit reached, 2: ray termination, 3: numerical
+  difficulties encountered), and `num_iter`.
+
+# References
+
+- C. E. Lemke and J. T. Howson, "Equilibrium Points of Bimatrix Games,"
+  Journal of the Society for Industrial and Applied Mathematics (1964),
+  413-423.
+- B. von Stengel, "Equilibrium Computation for Two-Player Games in Strategic
+  and Extensive Form," Chapter 3, Algorithmic Game Theory, 2007.
+"""
+function _lcp_lemke_howson!(
+    z::Vector{T}, tableau::Matrix{T}, basis::Vector{<:Integer},
+    M::AbstractMatrix, q::AbstractVector, init_pivot::Integer;
+    max_iter::Integer=10^6,
+    piv_options::PivOptions=PivOptions(),
+    col_buf::Union{Vector{T},Nothing}=nothing,
+    argmins::Union{Vector{Int},Nothing}=nothing
+) where {T<:AbstractFloat}
+    n = size(M, 1)
+    @assert size(M, 2) == n "M must be square"
+    @assert length(q) == n "q must have length n"
+    @assert all(x -> x >= 0, q) "q must be nonnegative"
+    @assert 1 <= init_pivot <= n "init_pivot must satisfy 1 <= init_pivot <= n"
+    @assert length(z) == n "z must have length n"
+    @assert size(tableau) == (n, 2n+2) "tableau must have size (n, 2n+2)"
+    @assert length(basis) == n "basis must have length n"
+    if col_buf !== nothing
+        @assert length(col_buf) == n "col_buf must have length n"
+    end
+    if argmins !== nothing
+        @assert length(argmins) >= n "argmins must have length at least n"
+        @assert !Base.mightalias(argmins, basis) "argmins must not alias basis"
+    end
+
+    col_buf = col_buf === nothing ? Vector{T}(undef, n) : col_buf
+    argmins = argmins === nothing ? Vector{Int}(undef, n) : argmins
+
+    # Column 2n+1 (covering vector of the artificial variable) is not used
+    _initialize_tableau!(tableau, basis, M, q, ones(T, n))
+
+    success = false
+    status = 1
+    num_iter = 0
+
+    # Unlike lcp_lemke!, start by bringing z_k (column n + k) into the basis
+    pivcol = n + init_pivot
+
+    while num_iter < max_iter
+        pivrow_found, pivrow, resolved = _lex_min_ratio_test!(
+            tableau, pivcol, 1, argmins,
+            tol_piv=piv_options.tol_piv,
+            tol_ratio_diff=piv_options.tol_ratio_diff
+        )
+
+        if !pivrow_found  # Ray termination
+            status = 2
+            break
+        end
+        if !resolved  # Numerical breakdown
+            status = 3
+            break
+        end
+
+        _pivoting!(tableau, pivcol, pivrow, col_buf)
+        basis[pivrow], leaving_var = pivcol, basis[pivrow]
+        num_iter += 1
+
+        # Unlike lcp_lemke!, terminate when w_k or z_k leaves the basis
+        if leaving_var == init_pivot || leaving_var == n + init_pivot
+            success = true
+            status = 0
+            break
+        elseif leaving_var <= n
+            pivcol = leaving_var + n
+        else
+            pivcol = leaving_var - n
+        end
+    end
+
+    _get_solution!(z, tableau, basis)
+
+    return LCPResult(z, success, status, num_iter)
+end

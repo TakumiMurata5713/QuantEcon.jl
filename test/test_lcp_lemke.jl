@@ -245,4 +245,52 @@ end
                                                argmins=basis)
     end
 
+    @testset "_lcp_lemke_howson!: Lemke-Howson as complementary pivoting" begin
+        # From von Stengel (2007), Algorithmic Game Theory
+        A = [3. 3; 2 5; 0 6]  # Player 1
+        B = [3. 2 3; 2 6 1]   # Player 2
+        m, n = size(A)
+        N = m + n
+        # Shift the payoffs to be positive
+        A_pos = A .+ (1 - minimum(A))
+        M = [zeros(m, m) -A_pos; -B zeros(n, n)]
+        q = ones(N)
+
+        z = Vector{Float64}(undef, N)
+        tableau = Matrix{Float64}(undef, N, 2N+2)
+        basis = Vector{Int}(undef, N)
+
+        # init_pivot => NE
+        NEs = Dict(1 => ([1., 0, 0], [1., 0]),
+                   2 => ([0., 1/3, 2/3], [1/3, 2/3]))
+
+        for k in 1:N
+            res = @inferred QuantEcon._lcp_lemke_howson!(z, tableau, basis,
+                                                         M, q, k)
+            _assert_success(res, M, q; rtol=1e-13, atol=1e-13)
+            @test any(res.z .> 0)  # Not the trivial solution
+            x, y = res.z[1:m] / sum(res.z[1:m]), res.z[m+1:N] / sum(res.z[m+1:N])
+            if haskey(NEs, k)
+                @test x ≈ NEs[k][1]
+                @test y ≈ NEs[k][2]
+            end
+            # Nash equilibrium conditions
+            @test all(A * y .<= maximum(A * y) + 1e-12)
+            @test dot(x, A * y) ≈ maximum(A * y)
+            @test dot(y, B * x) ≈ maximum(B * x)
+        end
+
+        # Iteration limit
+        res = QuantEcon._lcp_lemke_howson!(z, tableau, basis, M, q, 2;
+                                           max_iter=1)
+        @test !res.success
+        @test res.status == 1
+        @test res.num_iter == 1
+
+        # argmins must not alias basis
+        @test_throws AssertionError QuantEcon._lcp_lemke_howson!(
+            z, tableau, basis, M, q, 1, argmins=basis
+        )
+    end
+
 end
